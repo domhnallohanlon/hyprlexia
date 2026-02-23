@@ -1,0 +1,11 @@
+{
+  "defaultWpm": 250,
+  "showRibbonIcon": true,
+  "devMode": false,
+  "stats": {
+    "totalWordsRead": 233,
+    "articlesRead": 4,
+    "totalWpmSum": 1350,
+    "sessionsCount": 4
+  }
+}
