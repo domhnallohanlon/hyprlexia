@@ -7,6 +7,7 @@ interface SpeedReaderSettings {
 	jumpForwardStep: number;
 	jumpBackStep: number;
 	bgOpacity: number;
+	accentColor: string; // New
 	enableSentencePause: boolean;
 	showTimeRemaining: boolean;
 	finishedArticles: string[]; 
@@ -23,6 +24,7 @@ const DEFAULT_SETTINGS: SpeedReaderSettings = {
 	jumpForwardStep: 5,
 	jumpBackStep: 10,
 	bgOpacity: 0.98,
+	accentColor: '#7b68ee', // Default Obsidian-ish purple
 	enableSentencePause: true,
 	showTimeRemaining: true,
 	finishedArticles: [],
@@ -77,7 +79,13 @@ export default class SpeedReaderPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		const loadedData = await this.loadData();
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, loadedData);
+		
+		// Anti-NaN Patch: Ensure stats are numbers
+		if (!this.settings.stats) this.settings.stats = { ...DEFAULT_SETTINGS.stats };
+		if (isNaN(this.settings.stats.totalWordsRead)) this.settings.stats.totalWordsRead = 0;
+		if (isNaN(this.settings.stats.uniqueArticlesFinished)) this.settings.stats.uniqueArticlesFinished = 0;
 	}
 
 	async saveSettings() {
@@ -87,7 +95,6 @@ export default class SpeedReaderPlugin extends Plugin {
 
 class SpeedReaderModal extends Modal {
 	words: string[];
-	originalText: string;
 	index: number = 0;
 	interval: any = null;
 	wpm: number;
@@ -104,12 +111,10 @@ class SpeedReaderModal extends Modal {
 	constructor(app: App, text: string, filePath: string, startOffset: number, editor: Editor, plugin: SpeedReaderPlugin) {
 		super(app);
 		this.plugin = plugin;
-		this.wpm = plugin.settings.defaultWpm || 300;
+		this.wpm = this.plugin.settings.defaultWpm || 300;
 		this.filePath = filePath;
 		this.startOffset = startOffset;
 		this.editor = editor;
-		this.originalText = text;
-		
 		this.words = text.split(/\s+/).filter(word => word.length > 0);
 		
 		this.scope = new Scope(this.app.scope);
@@ -136,7 +141,6 @@ class SpeedReaderModal extends Modal {
 			});
 		}
 
-		// Fixed height to prevent UI jumping during paragraph breaks
 		this.wordDisplay = contentEl.createEl("div", {
 			attr: { style: "font-size: 84px; text-align: center; margin: 100px 0; font-weight: bold; color: white; white-space: nowrap; overflow: hidden; font-family: sans-serif; min-height: 1.2em; line-height: 1.2em;" }
 		});
@@ -144,7 +148,7 @@ class SpeedReaderModal extends Modal {
 		this.displayCurrentWord();
 
 		const progressContainer = contentEl.createEl("div", { attr: { style: "width: 100%; height: 4px; background: #333; margin-bottom: 30px;" } });
-		this.progressBar = progressContainer.createEl("div", { attr: { style: "width: 0%; height: 100%; background: var(--text-accent); transition: width 0.2s;" } });
+		this.progressBar = progressContainer.createEl("div", { attr: { style: "width: 0%; height: 100%; background: " + this.plugin.settings.accentColor + "; transition: width 0.2s;" } });
 
 		const controlContainer = contentEl.createEl("div", { attr: { style: "display: flex; justify-content: center; opacity: 0.5;" } });
 		this.playPauseBtn = controlContainer.createEl("button", { attr: { style: "width: 50px; height: 50px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: transparent; border: 1px solid white;" } });
@@ -156,18 +160,14 @@ class SpeedReaderModal extends Modal {
 
 	displayCurrentWord() {
 		const rawWord = this.words[this.index] || "";
-		if (!rawWord) {
-			// If empty, put a non-breaking space to keep the height locked
-			this.wordDisplay.setText("\u00A0");
-			return;
-		}
+		if (!rawWord) { this.wordDisplay.setText("\u00A0"); return; }
 
 		const word = rawWord.replace(/[#*_~`]/g, '');
 		const pivotIndex = Math.floor(word.length / 2);
 		
 		this.wordDisplay.empty();
 		this.wordDisplay.createSpan({ text: word.substring(0, pivotIndex) });
-		this.wordDisplay.createSpan({ text: word.substring(pivotIndex, pivotIndex + 1), attr: { style: "color: var(--text-accent);" } });
+		this.wordDisplay.createSpan({ text: word.substring(pivotIndex, pivotIndex + 1), attr: { style: "color: " + this.plugin.settings.accentColor + ";" } });
 		this.wordDisplay.createSpan({ text: word.substring(pivotIndex + 1) });
 	}
 
@@ -197,13 +197,8 @@ class SpeedReaderModal extends Modal {
 	}
 
 	togglePlay() {
-		if (this.interval) {
-			this.stopReading();
-			setIcon(this.playPauseBtn, "play");
-		} else {
-			this.startReading();
-			setIcon(this.playPauseBtn, "pause");
-		}
+		this.interval ? this.stopReading() : this.startReading();
+		setIcon(this.playPauseBtn, this.interval ? "pause" : "play");
 	}
 
 	startReading() {
@@ -228,7 +223,7 @@ class SpeedReaderModal extends Modal {
 		this.stopReading();
 		if (!this.plugin.settings.finishedArticles.includes(this.filePath)) {
 			this.plugin.settings.finishedArticles.push(this.filePath);
-			this.plugin.settings.stats.uniqueArticlesFinished++;
+			this.plugin.settings.stats.uniqueArticlesFinished = (this.plugin.settings.stats.uniqueArticlesFinished || 0) + 1;
 		}
 		new Notice("Article Complete!");
 		await this.plugin.saveSettings();
@@ -241,14 +236,13 @@ class SpeedReaderModal extends Modal {
 
 	async onClose() {
 		this.stopReading();
-		this.plugin.settings.stats.totalWordsRead += this.index;
+		this.plugin.settings.stats.totalWordsRead = (this.plugin.settings.stats.totalWordsRead || 0) + this.index;
 		await this.plugin.saveSettings();
 
 		const textToCurrent = this.words.slice(0, this.index).join(" ");
 		const newPos = this.editor.offsetToPos(this.startOffset + textToCurrent.length);
 		this.editor.setCursor(newPos);
 		this.editor.focus();
-
 		this.contentEl.empty();
 	}
 }
@@ -266,66 +260,63 @@ class SpeedReaderSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName('Default WPM')
 			.addText(text => text
-				.setValue((this.plugin.settings.defaultWpm || 300).toString())
+				.setValue(this.plugin.settings.defaultWpm.toString())
 				.onChange(async (v) => {
-					this.plugin.settings.defaultWpm = parseInt(v) || 300;
+					this.plugin.settings.defaultWpm = Math.floor(parseInt(v)) || 300;
 					await this.plugin.saveSettings();
 				}))
-			.addExtraButton(b => b.setIcon('plus').setTooltip('Add 25').onClick(() => { 
-				this.plugin.settings.defaultWpm += 25; 
-				this.plugin.saveSettings(); 
-				this.display(); 
-			}))
-			.addExtraButton(b => b.setIcon('minus').setTooltip('Subtract 25').onClick(() => { 
-				this.plugin.settings.defaultWpm = Math.max(25, this.plugin.settings.defaultWpm - 25); 
-				this.plugin.saveSettings(); 
-				this.display(); 
-			}));
+			.addExtraButton(b => b.setIcon('plus').onClick(() => { this.plugin.settings.defaultWpm += 25; this.plugin.saveSettings(); this.display(); }))
+			.addExtraButton(b => b.setIcon('minus').onClick(() => { this.plugin.settings.defaultWpm = Math.max(25, this.plugin.settings.defaultWpm - 25); this.plugin.saveSettings(); this.display(); }));
 
-		new Setting(containerEl)
-			.setName('Enable Sentence Pause')
-			.addToggle(t => t.setValue(this.plugin.settings.enableSentencePause ?? true).onChange(async v => { this.plugin.settings.enableSentencePause = v; await this.plugin.saveSettings(); }));
-
-		new Setting(containerEl)
-			.setName('Show Time Remaining')
-			.addToggle(t => t.setValue(this.plugin.settings.showTimeRemaining ?? true).onChange(async v => { this.plugin.settings.showTimeRemaining = v; await this.plugin.saveSettings(); }));
-
-		containerEl.createEl('h2', { text: 'Navigation' });
-
+		containerEl.createEl('h3', { text: 'Navigation' });
+		
 		new Setting(containerEl)
 			.setName('Jump Forward Step')
-			.addText(t => t.setValue((this.plugin.settings.jumpForwardStep ?? 5).toString()).onChange(async v => { this.plugin.settings.jumpForwardStep = parseInt(v) || 5; await this.plugin.saveSettings(); }));
+			.addText(t => t.setValue(this.plugin.settings.jumpForwardStep.toString()).onChange(async v => {
+				this.plugin.settings.jumpForwardStep = Math.floor(parseInt(v)) || 5;
+				await this.plugin.saveSettings();
+			}))
+			.addExtraButton(b => b.setIcon('plus').onClick(() => { this.plugin.settings.jumpForwardStep++; this.plugin.saveSettings(); this.display(); }))
+			.addExtraButton(b => b.setIcon('minus').onClick(() => { this.plugin.settings.jumpForwardStep = Math.max(1, this.plugin.settings.jumpForwardStep - 1); this.plugin.saveSettings(); this.display(); }));
 
 		new Setting(containerEl)
 			.setName('Jump Backward Step')
-			.addText(t => t.setValue((this.plugin.settings.jumpBackStep ?? 10).toString()).onChange(async v => { this.plugin.settings.jumpBackStep = parseInt(v) || 10; await this.plugin.saveSettings(); }));
+			.addText(t => t.setValue(this.plugin.settings.jumpBackStep.toString()).onChange(async v => {
+				this.plugin.settings.jumpBackStep = Math.floor(parseInt(v)) || 10;
+				await this.plugin.saveSettings();
+			}))
+			.addExtraButton(b => b.setIcon('plus').onClick(() => { this.plugin.settings.jumpBackStep++; this.plugin.saveSettings(); this.display(); }))
+			.addExtraButton(b => b.setIcon('minus').onClick(() => { this.plugin.settings.jumpBackStep = Math.max(1, this.plugin.settings.jumpBackStep - 1); this.plugin.saveSettings(); this.display(); }));
 
 		containerEl.createEl('h2', { text: 'Appearance' });
 
 		new Setting(containerEl)
+			.setName('Accent Color')
+			.setDesc('Color for the pivot letter and progress bar.')
+			.addColorPicker(cp => cp
+				.setValue(this.plugin.settings.accentColor)
+				.onChange(async (v) => {
+					this.plugin.settings.accentColor = v;
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
 			.setName('Background Opacity')
-			.setDesc('Values rounded to 2 decimal places')
 			.addText(text => text
-				.setValue((this.plugin.settings.bgOpacity ?? 0.98).toString())
+				.setValue(this.plugin.settings.bgOpacity.toString())
 				.onChange(async (v) => {
 					let val = parseFloat(v);
-					this.plugin.settings.bgOpacity = isNaN(val) ? 0.98 : Math.min(Math.max(val, 0), 1);
+					this.plugin.settings.bgOpacity = isNaN(val) ? 0.98 : parseFloat(Math.min(Math.max(val, 0), 1).toFixed(2));
 					await this.plugin.saveSettings();
 				}))
-			.addExtraButton(b => b.setIcon('plus').setTooltip('Add 0.05').onClick(() => { 
-				const current = this.plugin.settings.bgOpacity || 0.98;
-				this.plugin.settings.bgOpacity = parseFloat(Math.min(1, current + 0.05).toFixed(2)); 
-				this.plugin.saveSettings(); 
-				this.display(); 
+			.addExtraButton(b => b.setIcon('plus').onClick(() => { 
+				this.plugin.settings.bgOpacity = parseFloat(Math.min(1, this.plugin.settings.bgOpacity + 0.05).toFixed(2)); 
+				this.plugin.saveSettings(); this.display(); 
 			}))
-			.addExtraButton(b => b.setIcon('minus').setTooltip('Subtract 0.05').onClick(() => { 
-				const current = this.plugin.settings.bgOpacity || 0.98;
-				this.plugin.settings.bgOpacity = parseFloat(Math.max(0, current - 0.05).toFixed(2)); 
-				this.plugin.saveSettings(); 
-				this.display(); 
+			.addExtraButton(b => b.setIcon('minus').onClick(() => { 
+				this.plugin.settings.bgOpacity = parseFloat(Math.max(0, this.plugin.settings.bgOpacity - 0.05).toFixed(2)); 
+				this.plugin.saveSettings(); this.display(); 
 			}));
-
-		new Setting(containerEl).setName('Show Ribbon Icon').addToggle(t => t.setValue(this.plugin.settings.showRibbonIcon ?? true).onChange(async v => { this.plugin.settings.showRibbonIcon = v; await this.plugin.saveSettings(); this.plugin.refreshRibbonIcon(); }));
 
 		containerEl.createEl('h2', { text: 'Reading Stats' });
 		const s = this.plugin.settings.stats;
@@ -335,8 +326,8 @@ class SpeedReaderSettingTab extends PluginSettingTab {
 			tr.createEl('td', { text: label, attr: { style: 'padding: 8px 0;' } });
 			tr.createEl('td', { text: val, attr: { style: 'padding: 8px 0; font-weight: bold; text-align: right;' } });
 		};
-		addStat('Total Words Read', (s.totalWordsRead ?? 0).toLocaleString());
-		addStat('Unique Articles Finished', (s.uniqueArticlesFinished ?? 0).toString());
+		addStat('Total Words Read', (s.totalWordsRead || 0).toLocaleString());
+		addStat('Unique Articles Finished', (s.uniqueArticlesFinished || 0).toString());
 
 		new Setting(containerEl).addButton(b => b.setButtonText("Reset Stats").setWarning().onClick(async () => {
 			this.plugin.settings.stats = { totalWordsRead: 0, uniqueArticlesFinished: 0 };

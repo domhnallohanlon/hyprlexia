@@ -1,17 +1,20 @@
 {
-  "defaultWpm": 400,
+  "defaultWpm": 451,
   "showRibbonIcon": true,
   "devMode": true,
   "jumpForwardStep": 5,
   "jumpBackStep": 10,
-  "bgOpacity": 0.7,
+  "bgOpacity": 0.54312,
   "enableSentencePause": true,
   "showTimeRemaining": true,
-  "finishedArticles": [],
+  "finishedArticles": [
+    "Creating an Obsidian Plugin with Claude AI.md"
+  ],
   "stats": {
-    "totalWordsRead": 1204,
+    "totalWordsRead": 1494,
     "articlesRead": 1,
     "totalWpmSum": 400,
-    "sessionsCount": 1
+    "sessionsCount": 1,
+    "uniqueArticlesFinished": null
   }
 }
