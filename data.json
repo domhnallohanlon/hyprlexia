@@ -1,11 +1,17 @@
 {
-  "defaultWpm": 250,
+  "defaultWpm": 375,
   "showRibbonIcon": true,
-  "devMode": false,
+  "devMode": true,
+  "jumpForwardStep": 5,
+  "jumpBackStep": 10,
+  "bgOpacity": 0.8,
+  "enableSentencePause": true,
+  "showTimeRemaining": true,
+  "finishedArticles": [],
   "stats": {
-    "totalWordsRead": 233,
-    "articlesRead": 4,
-    "totalWpmSum": 1350,
-    "sessionsCount": 4
+    "totalWordsRead": 690,
+    "articlesRead": 1,
+    "totalWpmSum": 400,
+    "sessionsCount": 1
   }
 }
