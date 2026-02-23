@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Plugin, PluginSettingTab, Setting, setIcon, Scope, MarkdownView } from 'obsidian';
+import { App, Modal, Notice, Plugin, PluginSettingTab, Setting, setIcon, Scope, MarkdownView, Editor } from 'obsidian';
 
 interface SpeedReaderSettings {
 	defaultWpm: number;
@@ -38,8 +38,6 @@ export default class SpeedReaderPlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
-		this.devLog("Plugin Loaded Successfully");
-		
 		this.addSettingTab(new SpeedReaderSettingTab(this.app, this));
 		this.refreshRibbonIcon();
 
@@ -65,26 +63,20 @@ export default class SpeedReaderPlugin extends Plugin {
 
 	runSpeedReader() {
 		const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
-		if (!activeView) {
-			new Notice("No active Markdown note found.");
-			return;
-		}
+		if (!activeView) return;
 
 		const editor = activeView.editor;
 		const cursor = editor.getCursor();
+		const selection = editor.getSelection();
 		
-		let text = editor.getSelection();
-		if (!text) {
-			text = editor.getRange(cursor, { line: editor.lineCount(), ch: 0 });
-			this.devLog("No selection: Starting from cursor.");
-		}
+		const startOffset = selection ? editor.posToOffset(editor.getCursor('from')) : editor.posToOffset(cursor);
+		const text = selection || editor.getRange(cursor, { line: editor.lineCount(), ch: 0 });
 
 		const filePath = activeView.file?.path || "unsaved";
-		new SpeedReaderModal(this.app, text, filePath, this).open();
+		new SpeedReaderModal(this.app, text, filePath, startOffset, editor, this).open();
 	}
 
 	async loadSettings() {
-		// This merge ensures that even if your data.json is old, new keys are added from defaults
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
 	}
 
@@ -95,34 +87,33 @@ export default class SpeedReaderPlugin extends Plugin {
 
 class SpeedReaderModal extends Modal {
 	words: string[];
+	originalText: string;
 	index: number = 0;
 	interval: any = null;
 	wpm: number;
 	filePath: string;
+	startOffset: number;
+	editor: Editor;
 	plugin: SpeedReaderPlugin;
 	
 	wordDisplay: HTMLElement;
 	progressBar: HTMLElement;
 	timeRemainingDisplay: HTMLElement;
+	playPauseBtn: HTMLElement;
 
-	constructor(app: App, text: string, filePath: string, plugin: SpeedReaderPlugin) {
+	constructor(app: App, text: string, filePath: string, startOffset: number, editor: Editor, plugin: SpeedReaderPlugin) {
 		super(app);
 		this.plugin = plugin;
 		this.wpm = plugin.settings.defaultWpm || 300;
 		this.filePath = filePath;
+		this.startOffset = startOffset;
+		this.editor = editor;
+		this.originalText = text;
 		
-		let cleanedText = text
-			.replace(/!\[\[.*?\]\]/g, '')
-			.replace(/!\[.*?\]\(.*?\)/g, '')
-			.replace(/—/g, '— ')
-			.replace(/\[\[(?:.*\|)?(.*?)\]\]/g, '$1') 
-			.replace(/\[(.*?)\]\(.*?\)/g, '$1')
-			.replace(/[#*_~`]/g, '');
-
-		this.words = cleanedText.split(/\s+/).filter(word => word.length > 0);
+		this.words = text.split(/\s+/).filter(word => word.length > 0);
 		
 		this.scope = new Scope(this.app.scope);
-		this.scope.register([], ' ', () => this.togglePlay());
+		this.scope.register([], ' ', (e) => { e.preventDefault(); this.togglePlay(); });
 		this.scope.register([], 'ArrowUp', () => this.adjustWpm(25));
 		this.scope.register([], 'ArrowDown', () => this.adjustWpm(-25));
 		this.scope.register([], 'ArrowLeft', () => this.jumpWords(-(this.plugin.settings.jumpBackStep || 10)));
@@ -135,33 +126,45 @@ class SpeedReaderModal extends Modal {
 		contentEl.empty();
 
 		if (this.modalEl.parentElement) {
-			const opacity = this.plugin.settings.bgOpacity ?? 0.98;
-			this.modalEl.parentElement.style.backgroundColor = `rgba(0, 0, 0, ${opacity})`;
+			this.modalEl.parentElement.style.backgroundColor = `rgba(0, 0, 0, ${this.plugin.settings.bgOpacity || 0.98})`;
 		}
 		this.modalEl.style.width = "900px";
 
 		if (this.plugin.settings.showTimeRemaining) {
 			this.timeRemainingDisplay = contentEl.createEl("div", {
-				attr: { style: "text-align: right; opacity: 0.4; font-size: 12px; font-family: monospace; margin-bottom: -20px;" }
+				attr: { style: "text-align: right; opacity: 0.4; font-size: 12px; font-family: monospace; margin-bottom: -20px; height: 1.2em;" }
 			});
 		}
 
+		// Fixed height to prevent UI jumping during paragraph breaks
 		this.wordDisplay = contentEl.createEl("div", {
-			attr: { style: "font-size: 84px; text-align: center; margin: 120px 0; font-weight: bold; color: white; white-space: nowrap; overflow: hidden; font-family: sans-serif;" }
+			attr: { style: "font-size: 84px; text-align: center; margin: 100px 0; font-weight: bold; color: white; white-space: nowrap; overflow: hidden; font-family: sans-serif; min-height: 1.2em; line-height: 1.2em;" }
 		});
 
 		this.displayCurrentWord();
 
-		const progressContainer = contentEl.createEl("div", { attr: { style: "width: 100%; height: 4px; background: #333; margin-bottom: 40px;" } });
+		const progressContainer = contentEl.createEl("div", { attr: { style: "width: 100%; height: 4px; background: #333; margin-bottom: 30px;" } });
 		this.progressBar = progressContainer.createEl("div", { attr: { style: "width: 0%; height: 100%; background: var(--text-accent); transition: width 0.2s;" } });
+
+		const controlContainer = contentEl.createEl("div", { attr: { style: "display: flex; justify-content: center; opacity: 0.5;" } });
+		this.playPauseBtn = controlContainer.createEl("button", { attr: { style: "width: 50px; height: 50px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: transparent; border: 1px solid white;" } });
+		setIcon(this.playPauseBtn, "play");
+		this.playPauseBtn.onclick = () => this.togglePlay();
 
 		this.updateUi();
 	}
 
 	displayCurrentWord() {
-		const word = this.words[this.index] || "";
-		if (!word) return;
+		const rawWord = this.words[this.index] || "";
+		if (!rawWord) {
+			// If empty, put a non-breaking space to keep the height locked
+			this.wordDisplay.setText("\u00A0");
+			return;
+		}
+
+		const word = rawWord.replace(/[#*_~`]/g, '');
 		const pivotIndex = Math.floor(word.length / 2);
+		
 		this.wordDisplay.empty();
 		this.wordDisplay.createSpan({ text: word.substring(0, pivotIndex) });
 		this.wordDisplay.createSpan({ text: word.substring(pivotIndex, pivotIndex + 1), attr: { style: "color: var(--text-accent);" } });
@@ -175,7 +178,7 @@ class SpeedReaderModal extends Modal {
 	}
 
 	adjustWpm(delta: number) {
-		this.wpm = Math.min(Math.max(this.wpm + delta, 100), 1500);
+		this.wpm = Math.min(Math.max(this.wpm + delta, 50), 2000);
 		this.updateUi();
 		if (this.interval) { this.stopReading(); this.startReading(); }
 	}
@@ -194,7 +197,13 @@ class SpeedReaderModal extends Modal {
 	}
 
 	togglePlay() {
-		this.interval ? this.stopReading() : this.startReading();
+		if (this.interval) {
+			this.stopReading();
+			setIcon(this.playPauseBtn, "play");
+		} else {
+			this.startReading();
+			setIcon(this.playPauseBtn, "pause");
+		}
 	}
 
 	startReading() {
@@ -223,6 +232,7 @@ class SpeedReaderModal extends Modal {
 		}
 		new Notice("Article Complete!");
 		await this.plugin.saveSettings();
+		setIcon(this.playPauseBtn, "play");
 	}
 
 	stopReading() {
@@ -233,6 +243,12 @@ class SpeedReaderModal extends Modal {
 		this.stopReading();
 		this.plugin.settings.stats.totalWordsRead += this.index;
 		await this.plugin.saveSettings();
+
+		const textToCurrent = this.words.slice(0, this.index).join(" ");
+		const newPos = this.editor.offsetToPos(this.startOffset + textToCurrent.length);
+		this.editor.setCursor(newPos);
+		this.editor.focus();
+
 		this.contentEl.empty();
 	}
 }
@@ -254,71 +270,71 @@ class SpeedReaderSettingTab extends PluginSettingTab {
 				.onChange(async (v) => {
 					this.plugin.settings.defaultWpm = parseInt(v) || 300;
 					await this.plugin.saveSettings();
-				}));
+				}))
+			.addExtraButton(b => b.setIcon('plus').setTooltip('Add 25').onClick(() => { 
+				this.plugin.settings.defaultWpm += 25; 
+				this.plugin.saveSettings(); 
+				this.display(); 
+			}))
+			.addExtraButton(b => b.setIcon('minus').setTooltip('Subtract 25').onClick(() => { 
+				this.plugin.settings.defaultWpm = Math.max(25, this.plugin.settings.defaultWpm - 25); 
+				this.plugin.saveSettings(); 
+				this.display(); 
+			}));
 
 		new Setting(containerEl)
 			.setName('Enable Sentence Pause')
-			.addToggle(t => t.setValue(this.plugin.settings.enableSentencePause ?? true).onChange(async v => { 
-				this.plugin.settings.enableSentencePause = v; 
-				await this.plugin.saveSettings(); 
-			}));
+			.addToggle(t => t.setValue(this.plugin.settings.enableSentencePause ?? true).onChange(async v => { this.plugin.settings.enableSentencePause = v; await this.plugin.saveSettings(); }));
 
 		new Setting(containerEl)
 			.setName('Show Time Remaining')
-			.addToggle(t => t.setValue(this.plugin.settings.showTimeRemaining ?? true).onChange(async v => { 
-				this.plugin.settings.showTimeRemaining = v; 
-				await this.plugin.saveSettings(); 
-			}));
+			.addToggle(t => t.setValue(this.plugin.settings.showTimeRemaining ?? true).onChange(async v => { this.plugin.settings.showTimeRemaining = v; await this.plugin.saveSettings(); }));
 
 		containerEl.createEl('h2', { text: 'Navigation' });
 
 		new Setting(containerEl)
-			.setName('Jump Forward (Right Arrow)')
-			.addText(t => t.setValue((this.plugin.settings.jumpForwardStep ?? 5).toString()).onChange(async v => {
-				this.plugin.settings.jumpForwardStep = parseInt(v) || 5;
-				await this.plugin.saveSettings();
-			}));
+			.setName('Jump Forward Step')
+			.addText(t => t.setValue((this.plugin.settings.jumpForwardStep ?? 5).toString()).onChange(async v => { this.plugin.settings.jumpForwardStep = parseInt(v) || 5; await this.plugin.saveSettings(); }));
 
 		new Setting(containerEl)
-			.setName('Jump Backward (Left Arrow)')
-			.addText(t => t.setValue((this.plugin.settings.jumpBackStep ?? 10).toString()).onChange(async v => {
-				this.plugin.settings.jumpBackStep = parseInt(v) || 10;
-				await this.plugin.saveSettings();
-			}));
+			.setName('Jump Backward Step')
+			.addText(t => t.setValue((this.plugin.settings.jumpBackStep ?? 10).toString()).onChange(async v => { this.plugin.settings.jumpBackStep = parseInt(v) || 10; await this.plugin.saveSettings(); }));
 
 		containerEl.createEl('h2', { text: 'Appearance' });
 
 		new Setting(containerEl)
 			.setName('Background Opacity')
-			.setDesc('Enter a value between 0.0 and 1.0 (e.g., 0.85)')
+			.setDesc('Values rounded to 2 decimal places')
 			.addText(text => text
 				.setValue((this.plugin.settings.bgOpacity ?? 0.98).toString())
 				.onChange(async (v) => {
 					let val = parseFloat(v);
-					if (isNaN(val)) val = 0.98;
-					// Sanitize range
-					this.plugin.settings.bgOpacity = Math.min(Math.max(val, 0), 1);
+					this.plugin.settings.bgOpacity = isNaN(val) ? 0.98 : Math.min(Math.max(val, 0), 1);
 					await this.plugin.saveSettings();
-				}));
-
-		new Setting(containerEl)
-			.setName('Show Ribbon Icon')
-			.addToggle(t => t.setValue(this.plugin.settings.showRibbonIcon ?? true).onChange(async v => {
-				this.plugin.settings.showRibbonIcon = v;
-				await this.plugin.saveSettings();
-				this.plugin.refreshRibbonIcon();
+				}))
+			.addExtraButton(b => b.setIcon('plus').setTooltip('Add 0.05').onClick(() => { 
+				const current = this.plugin.settings.bgOpacity || 0.98;
+				this.plugin.settings.bgOpacity = parseFloat(Math.min(1, current + 0.05).toFixed(2)); 
+				this.plugin.saveSettings(); 
+				this.display(); 
+			}))
+			.addExtraButton(b => b.setIcon('minus').setTooltip('Subtract 0.05').onClick(() => { 
+				const current = this.plugin.settings.bgOpacity || 0.98;
+				this.plugin.settings.bgOpacity = parseFloat(Math.max(0, current - 0.05).toFixed(2)); 
+				this.plugin.saveSettings(); 
+				this.display(); 
 			}));
+
+		new Setting(containerEl).setName('Show Ribbon Icon').addToggle(t => t.setValue(this.plugin.settings.showRibbonIcon ?? true).onChange(async v => { this.plugin.settings.showRibbonIcon = v; await this.plugin.saveSettings(); this.plugin.refreshRibbonIcon(); }));
 
 		containerEl.createEl('h2', { text: 'Reading Stats' });
 		const s = this.plugin.settings.stats;
 		const table = containerEl.createEl('table', { attr: { style: 'width: 100%; text-align: left; border-collapse: collapse; margin-bottom: 10px;' } });
-		
 		const addStat = (label: string, val: string) => {
 			const tr = table.createEl('tr', { attr: { style: 'border-bottom: 1px solid var(--background-modifier-border);' } });
 			tr.createEl('td', { text: label, attr: { style: 'padding: 8px 0;' } });
 			tr.createEl('td', { text: val, attr: { style: 'padding: 8px 0; font-weight: bold; text-align: right;' } });
 		};
-
 		addStat('Total Words Read', (s.totalWordsRead ?? 0).toLocaleString());
 		addStat('Unique Articles Finished', (s.uniqueArticlesFinished ?? 0).toString());
 
@@ -328,8 +344,5 @@ class SpeedReaderSettingTab extends PluginSettingTab {
 			await this.plugin.saveSettings();
 			this.display();
 		}));
-
-		containerEl.createEl('h2', { text: 'Debug' });
-		new Setting(containerEl).setName('Dev Mode').addToggle(t => t.setValue(this.plugin.settings.devMode ?? false).onChange(async v => { this.plugin.settings.devMode = v; await this.plugin.saveSettings(); }));
 	}
 }
